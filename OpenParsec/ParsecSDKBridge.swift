@@ -65,13 +65,16 @@ final class ConnectionLog: ObservableObject {
 		if probeLines.count > 1000 {
 			probeLines.removeFirst(probeLines.count - 1000)
 		}
+		CrashLog.write(fresh.map { "\($0.time) \($0.text)" })
 		lines = entries.map { "\($0.time) \($0.text)\($0.count > 1 ? " x\($0.count)" : "")" }
 	}
 
 	// main thread only, like lines
 	func probeReport() -> String {
 		let recent = lines.suffix(60)
-		return (probeLines + ["--- recent log ---"] + recent).joined(separator: "\n")
+		let report = (probeLines + ["--- recent log ---"] + recent).joined(separator: "\n")
+		guard let previous = CrashLog.previousRun() else { return report }
+		return report + "\n" + previous
 	}
 }
 
