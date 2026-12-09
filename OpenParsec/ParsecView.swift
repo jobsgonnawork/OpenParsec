@@ -591,6 +591,7 @@ struct ParsecView: View {
 						}
 						Menu {
 							Button(action: {
+								DataManager.model.stream1Off = true
 								CParsec.stopStream1()
 							}) {
 								if dataModel.stream1Output == nil {
@@ -601,6 +602,7 @@ struct ParsecView: View {
 							}
 							ForEach(DataManager.model.displayConfigs, id: \.self) { config in
 								Button(action: {
+									DataManager.model.stream1Off = false
 									CParsec.startStream1(output: config.id)
 								}) {
 									if dataModel.stream1Output == config.id {

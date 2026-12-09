@@ -76,6 +76,10 @@ class SharedModel: ObservableObject {
 	@Published var output = "none"
 	// display asked for on video stream 1 by the 2nd stream probe, nil while it is off
 	@Published var stream1Output: String?
+	// Off picked in the menu: the monitor doesn't start stream 1 again until the next connection
+	var stream1Off = false
+	// the display stream 1 showed last, so the monitor picks it again after a reconnect
+	var lastStream1Output: String?
 	// external display size in points, sent as video[1]'s resolution; 0 leaves it to the host
 	@Published var stream1ResolutionX = 0
 	@Published var stream1ResolutionY = 0
@@ -90,6 +94,8 @@ class SharedModel: ObservableObject {
 		constantFps = false
 		output = "none"
 		stream1Output = nil
+		stream1Off = false
+		lastStream1Output = nil
 		displayConfigs = []
 		isBlocked = false
 	}

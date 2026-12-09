@@ -1234,6 +1234,7 @@ class ParsecSDKBridge: ParsecService {
 		}
 		appNote("[stream1-probe] start output=\(output) enable=\(enabled.rawValue) dims=\(dims)")
 		DataManager.model.stream1Output = output
+		DataManager.model.lastStream1Output = output
 		updateHostVideoConfig()
 
 		let poll = DispatchWorkItem { [weak self] in

@@ -135,8 +135,6 @@ class ExternalStreamViewController: UIViewController {
 	private let cursorView = UIImageView()
 	private var cursorImage: CGImage?
 	private var watchTimer: Timer?
-	// stream 1 is started once per connection; picking Off in the menu keeps it off until the next one
-	private var autoStarted = false
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
@@ -202,13 +200,14 @@ class ExternalStreamViewController: UIViewController {
 	private func watch() {
 		let model = DataManager.model
 		guard CParsec.parsecImpl != nil, CParsec.getStatus() == PARSEC_OK else {
-			autoStarted = false
 			show(streaming: false)
 			return
 		}
-		if !autoStarted && model.stream1Output == nil && model.displayConfigs.count > 1 {
-			autoStarted = true
-			let other = model.displayConfigs.first { model.output != "none" && $0.id != model.output } ?? model.displayConfigs[1]
+		// a reconnect (network change, coming back to the app) ends stream 1, so start it again
+		// whenever it is off, unless Off was picked in the menu
+		if !model.stream1Off && model.stream1Output == nil && model.displayConfigs.count > 1 {
+			let last = model.displayConfigs.first { $0.id == model.lastStream1Output }
+			let other = last ?? model.displayConfigs.first { model.output != "none" && $0.id != model.output } ?? model.displayConfigs[1]
 			appNote("[external] starting stream 1 on \(other.name) \(other.id)")
 			CParsec.startStream1(output: other.id)
 		}
