@@ -12,6 +12,8 @@ final class SettingsStore: ObservableObject {
 			"bitrate": 0,
 			"decoder": DecoderPref.h264.rawValue,
 			"cursorMode": CursorMode.touchpad.rawValue,
+			"cursorMomentum": true,
+			"tapToDrag": false,
 			"cursorScale": 0.5,
 			"mouseSensitivity": 1.0,
 			"optionAsCommand": false,
@@ -24,8 +26,10 @@ final class SettingsStore: ObservableObject {
 			"preferredFramesPerSecond": 60,
 			"showKeyboardButton": true,
 			"alwaysShowStatus": false,
+			"showRenderStats": false,
 			"enablePiP": false,
 			"startMuted": false,
+			"clipboardSync": false,
 			"autoReconnectEnabled": true,
 			"errorPrompts": false,
 			"showConnectionLog": true,
@@ -76,6 +80,16 @@ final class SettingsStore: ObservableObject {
 	var cursorMode: CursorMode {
 		get { CursorMode(rawValue: defaults.integer(forKey: "cursorMode")) ?? .touchpad }
 		set { store(newValue.rawValue, "cursorMode") }
+	}
+
+	var cursorMomentum: Bool {
+		get { defaults.bool(forKey: "cursorMomentum") }
+		set { store(newValue, "cursorMomentum") }
+	}
+
+	var tapToDrag: Bool {
+		get { defaults.bool(forKey: "tapToDrag") }
+		set { store(newValue, "tapToDrag") }
 	}
 
 	var cursorScale: Double {
@@ -138,6 +152,11 @@ final class SettingsStore: ObservableObject {
 		set { store(newValue, "alwaysShowStatus") }
 	}
 
+	var showRenderStats: Bool {
+		get { defaults.bool(forKey: "showRenderStats") }
+		set { store(newValue, "showRenderStats") }
+	}
+
 	var enablePiP: Bool {
 		get { defaults.bool(forKey: "enablePiP") }
 		set { store(newValue, "enablePiP") }
@@ -146,6 +165,11 @@ final class SettingsStore: ObservableObject {
 	var startMuted: Bool {
 		get { defaults.bool(forKey: "startMuted") }
 		set { store(newValue, "startMuted") }
+	}
+
+	var clipboardSync: Bool {
+		get { defaults.bool(forKey: "clipboardSync") }
+		set { store(newValue, "clipboardSync") }
 	}
 
 	var autoReconnect: Bool {
@@ -224,6 +248,8 @@ struct SettingsHandler {
 	static var bitrate: Int { get { SettingsStore.shared.bitrate } set { SettingsStore.shared.bitrate = newValue } }
 	static var decoder: DecoderPref { get { SettingsStore.shared.decoder } set { SettingsStore.shared.decoder = newValue } }
 	static var cursorMode: CursorMode { get { SettingsStore.shared.cursorMode } set { SettingsStore.shared.cursorMode = newValue } }
+	static var cursorMomentum: Bool { get { SettingsStore.shared.cursorMomentum } set { SettingsStore.shared.cursorMomentum = newValue } }
+	static var tapToDrag: Bool { get { SettingsStore.shared.tapToDrag } set { SettingsStore.shared.tapToDrag = newValue } }
 	static var cursorScale: Double { get { SettingsStore.shared.cursorScale } set { SettingsStore.shared.cursorScale = newValue } }
 	static var mouseSensitivity: Double { get { SettingsStore.shared.mouseSensitivity } set { SettingsStore.shared.mouseSensitivity = newValue } }
 	static var optionAsCommand: Bool { get { SettingsStore.shared.optionAsCommand } set { SettingsStore.shared.optionAsCommand = newValue } }
@@ -234,10 +260,13 @@ struct SettingsHandler {
 	static var reverseScrollDirection: Bool { get { SettingsStore.shared.reverseScrollDirection } set { SettingsStore.shared.reverseScrollDirection = newValue } }
 	static var scrollSensitivity: Double { get { SettingsStore.shared.scrollSensitivity } set { SettingsStore.shared.scrollSensitivity = newValue } }
 	static var preferredFramesPerSecond: Int { get { SettingsStore.shared.preferredFramesPerSecond } set { SettingsStore.shared.preferredFramesPerSecond = newValue } }
+	static var frameRate: Int { preferredFramesPerSecond == 0 ? UIScreen.main.maximumFramesPerSecond : preferredFramesPerSecond }
 	static var showKeyboardButton: Bool { get { SettingsStore.shared.showKeyboardButton } set { SettingsStore.shared.showKeyboardButton = newValue } }
 	static var alwaysShowStatus: Bool { get { SettingsStore.shared.alwaysShowStatus } set { SettingsStore.shared.alwaysShowStatus = newValue } }
+	static var showRenderStats: Bool { get { SettingsStore.shared.showRenderStats } set { SettingsStore.shared.showRenderStats = newValue } }
 	static var enablePiP: Bool { get { SettingsStore.shared.enablePiP } set { SettingsStore.shared.enablePiP = newValue } }
 	static var startMuted: Bool { get { SettingsStore.shared.startMuted } set { SettingsStore.shared.startMuted = newValue } }
+	static var clipboardSync: Bool { get { SettingsStore.shared.clipboardSync } set { SettingsStore.shared.clipboardSync = newValue } }
 	static var autoReconnect: Bool { get { SettingsStore.shared.autoReconnect } set { SettingsStore.shared.autoReconnect = newValue } }
 	static var errorPrompts: Bool { get { SettingsStore.shared.errorPrompts } set { SettingsStore.shared.errorPrompts = newValue } }
 	static var showConnectionLog: Bool { get { SettingsStore.shared.showConnectionLog } set { SettingsStore.shared.showConnectionLog = newValue } }

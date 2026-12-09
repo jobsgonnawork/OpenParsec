@@ -197,6 +197,7 @@ class CParsec {
 	}
 
 	static var drawRate: Double = 0
+	static var renderStats = ""
 	static var runningRenderer: RendererType = .opengl
 	static var rendererName: String { runningRenderer == .metal ? "Metal" : "OpenGL" }
 	static var setupError: (line: String, at: Date)?

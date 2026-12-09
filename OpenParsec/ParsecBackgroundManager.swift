@@ -24,6 +24,7 @@ class ParsecBackgroundManager {
 		didSet {
 			UserDefaults.standard.set(lastHostname, forKey: "lastConnectedHostname")
 			updateShortcut()
+			updateSuggestion()
 		}
 	}
 	private var didDisconnectDueToBackground = false
@@ -45,6 +46,8 @@ class ParsecBackgroundManager {
 	var reconnectPending = false
 	static let reconnectShortcut = "reconnect"
 	var onShouldDisconnect: (() -> Void)?
+	static let reconnectActivity = "com.aigch.OpenParsec.reconnect"
+	private var suggestion: NSUserActivity?
 
 	var isMarkedForReconnect: Bool {
 		return didDisconnectDueToBackground || isReconnecting
@@ -64,6 +67,21 @@ class ParsecBackgroundManager {
 
 	func updateShortcut() {
 		UIApplication.shared.shortcutItems = lastHostname.map { [UIApplicationShortcutItem(type: Self.reconnectShortcut, localizedTitle: "Reconnect to \($0)", localizedSubtitle: nil, icon: UIApplicationShortcutIcon(systemImageName: "arrow.clockwise"), userInfo: nil)] }
+	}
+
+	private func updateSuggestion() {
+		suggestion?.invalidate()
+		suggestion = nil
+		guard let host = lastHostname else {
+			NSUserActivity.deleteSavedUserActivities(withPersistentIdentifiers: [Self.reconnectActivity]) { }
+			return
+		}
+		let activity = NSUserActivity(activityType: Self.reconnectActivity)
+		activity.title = "Reconnect to \(host)"
+		activity.isEligibleForPrediction = true
+		activity.persistentIdentifier = Self.reconnectActivity
+		activity.becomeCurrent()
+		suggestion = activity
 	}
 
 	func connectionDidStart() {

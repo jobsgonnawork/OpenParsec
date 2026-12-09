@@ -300,9 +300,9 @@ class PictureInPictureManager: NSObject {
 	}
 
 	func feedFrame(_ f: ParsecFrame, _ image: UnsafeRawPointer) {
-		guard isSetup else { return }
 		feedLock.lock()
 		defer { feedLock.unlock() }
+		guard isSetup else { return }
 		let now = CACurrentMediaTime()
 		guard now - lastFeed >= (isPiPActive || isStarting ? 0.03 : 0.5) else { return }
 		let w = Int(f.width), h = Int(f.height), stride = Int(f.fullWidth), rows = Int(f.fullHeight)
@@ -457,7 +457,10 @@ class PictureInPictureManager: NSObject {
 
 	func teardown() {
 		stopFramePump()
+		feedLock.lock()
+		isSetup = false
 		nv12Pool = nil
+		feedLock.unlock()
 		stopPiP()
 		destroyCaptureSurface()
 

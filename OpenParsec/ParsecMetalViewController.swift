@@ -3,9 +3,22 @@ import MetalKit
 
 extension MTKView: RenderLoop {}
 
+final class StreamMetalView: MTKView {
+	var onRunChange: ((Bool) -> Void)?
+
+	override var isPaused: Bool {
+		didSet { onRunChange?(!isPaused && window != nil) }
+	}
+
+	override func didMoveToWindow() {
+		super.didMoveToWindow()
+		onRunChange?(!isPaused && window != nil)
+	}
+}
+
 class ParsecMetalViewController: ParsecPlayground {
 
-	var metalView: MTKView!
+	var metalView: StreamMetalView!
 	let metalRenderer: ParsecMetalRenderer?
 	let updateImage: () -> Void
 
@@ -17,13 +30,18 @@ class ParsecMetalViewController: ParsecPlayground {
 	}
 
 	public func viewDidLoad() {
-		metalView = MTKView(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height), device: metalRenderer?.device)
+		metalView = StreamMetalView(frame: .zero, device: metalRenderer?.device)
 		metalView.colorPixelFormat = .bgra8Unorm
 		metalView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 		metalView.autoResizeDrawable = false
 		let fps = SettingsHandler.preferredFramesPerSecond
 		metalView.preferredFramesPerSecond = fps == 0 ? UIScreen.main.maximumFramesPerSecond : fps
 		metalView.delegate = metalRenderer
+		let renderer = metalRenderer
+		metalView.onRunChange = { [weak metalView] run in
+			guard let view = metalView else { return }
+			renderer?.setRunning(run, layer: view.layer as? CAMetalLayer, fps: view.preferredFramesPerSecond)
+		}
 		ParsecBackgroundManager.shared.glkViewController = metalView
 	}
 

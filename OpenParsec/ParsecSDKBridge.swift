@@ -2,16 +2,40 @@ import ParsecSDK
 import MetalKit
 import UIKit
 import Network
+import MetricKit
 import os
 
 let sdkLog = OSLog(subsystem: "com.aigch.OpenParsec", category: "sdk")
 let appLog = OSLog(subsystem: "com.aigch.OpenParsec", category: "app")
 
+final class DiagnosticReports: NSObject, MXMetricManagerSubscriber {
+	static let shared = DiagnosticReports()
+	private let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Diagnostics", isDirectory: true)
+
+	var files: [URL] {
+		((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent > $1.lastPathComponent }
+	}
+
+	func didReceive(_ payloads: [MXDiagnosticPayload]) {
+		try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		let stamp = DateFormatter()
+		stamp.locale = Locale(identifier: "en_US_POSIX")
+		stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
+		for (i, payload) in payloads.enumerated() {
+			try? payload.jsonRepresentation().write(to: folder.appendingPathComponent("OpenParsec report \(stamp.string(from: payload.timeStampEnd)) \(i).json"))
+		}
+		for old in files.dropFirst(10) {
+			try? FileManager.default.removeItem(at: old)
+		}
+		appNote("[diag] \(payloads.count) crash or hang reports received")
+	}
+}
+
 final class ConnectionLog: ObservableObject {
 	static let shared = ConnectionLog()
 
 	private struct Entry {
-		var time: String
+		var at: Date
 		let text: String
 		var count: Int
 	}
@@ -21,7 +45,7 @@ final class ConnectionLog: ObservableObject {
 	// [stream1...], [external] and [cursor] lines kept apart so sdk chatter can't push them out before they are copied
 	private(set) var probeLines: [String] = []
 	private let lock = NSLock()
-	private var pending: [(time: String, text: String)] = []
+	private var pending: [(at: Date, text: String)] = []
 	private var flushScheduled = false
 	private let clock: DateFormatter = {
 		let f = DateFormatter()
@@ -30,9 +54,8 @@ final class ConnectionLog: ObservableObject {
 	}()
 
 	func add(_ text: String) {
-		let time = clock.string(from: Date())
 		lock.lock()
-		pending.append((time, text))
+		pending.append((Date(), text))
 		let schedule = !flushScheduled
 		flushScheduled = true
 		lock.unlock()
@@ -50,13 +73,13 @@ final class ConnectionLog: ObservableObject {
 		for item in fresh {
 			if item.text.hasPrefix("[stream1") || item.text.hasPrefix("[external]") || item.text.hasPrefix("[cursor]")
 				|| item.text.hasPrefix("[stream0") || item.text.hasPrefix("[freeze]") {
-				probeLines.append("\(item.time) \(item.text)")
+				probeLines.append("\(clock.string(from: item.at)) \(item.text)")
 			}
 			if let last = entries.indices.last, entries[last].text == item.text {
 				entries[last].count += 1
-				entries[last].time = item.time
+				entries[last].at = item.at
 			} else {
-				entries.append(Entry(time: item.time, text: item.text, count: 1))
+				entries.append(Entry(at: item.at, text: item.text, count: 1))
 			}
 		}
 		if entries.count > 200 {
@@ -65,8 +88,16 @@ final class ConnectionLog: ObservableObject {
 		if probeLines.count > 1000 {
 			probeLines.removeFirst(probeLines.count - 1000)
 		}
-		CrashLog.write(fresh.map { "\($0.time) \($0.text)" })
-		lines = entries.map { "\($0.time) \($0.text)\($0.count > 1 ? " x\($0.count)" : "")" }
+		CrashLog.write(fresh.map { "\(clock.string(from: $0.at)) \($0.text)" })
+		lines = entries.map { "\(clock.string(from: $0.at)) \($0.text)\($0.count > 1 ? " x\($0.count)" : "")" }
+	}
+
+	func export(header: String) -> String {
+		let stamp = DateFormatter()
+		stamp.locale = Locale(identifier: "en_US_POSIX")
+		stamp.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+		let body = entries.map { "[\(stamp.string(from: $0.at))] \($0.text)\($0.count > 1 ? " x\($0.count)" : "")" }
+		return ([header, ""] + body).joined(separator: "\n") + "\n"
 	}
 
 	// main thread only, like lines
@@ -89,19 +120,19 @@ enum RendererType: Int {
 }
 
 enum DecoderPref: Int {
-    case h264
-    case h265
+    case h264 = 0
+    case h265 = 1
 }
 
 enum CursorMode: Int {
-    case touchpad
-    case direct
+    case touchpad = 0
+    case direct = 1
 }
 
 enum RightClickPosition: Int {
-	case firstFinger
-	case middle
-	case secondFinger
+	case firstFinger = 0
+	case middle = 1
+	case secondFinger = 2
 }
 
 enum MenuSwipeEdge: Int {
@@ -310,6 +341,7 @@ class ParsecSDKBridge: ParsecService {
 	public var clientWidth: Float = 1920
 	public var clientHeight: Float = 1080
 	private var hasFrame = false
+	private var didSetDimensions = false
 
 	public var netProtocol: Int32 = 1
 	public var mediaContainer: Int32 = 0
@@ -383,6 +415,9 @@ class ParsecSDKBridge: ParsecService {
 	private var capsLock = false
 
 	public var mouseInfo = MouseInfo()
+	// when we last told the host where to put the cursor
+	private var lastMoveSent: CFTimeInterval = 0
+	private var dimsSetAt: CFTimeInterval = 0
 
 	init() {
 		os_log("%{public}@", log: sdkLog, "Parsec SDK Version: " + String(ParsecSDKBridge.PARSEC_VER))
@@ -391,7 +426,8 @@ class ParsecSDKBridge: ParsecService {
 
 		ParsecSetLogCallback(
 			{ (level, msg, _) in
-				let line = "[\(level == LOG_DEBUG ? "D" : "I")] \(String(cString: msg!))"
+				guard let msg = msg else { return }
+				let line = "[\(level == LOG_DEBUG ? "D" : "I")] \(String(cString: msg))"
 				os_log("%{public}@", log: sdkLog, type: level == LOG_DEBUG ? .info : .default, line)
 				ConnectionLog.shared.add("sdk \(line)")
 				if line.contains("signal_") && line.contains("] = -") {
@@ -434,6 +470,13 @@ class ParsecSDKBridge: ParsecService {
 	}
 
 	func connect(_ peerID: String) -> ParsecStatus {
+		var decoders = [ParsecDecoder](repeating: ParsecDecoder(), count: 8)
+		let count = Int(ParsecGetDecoders(&decoders, UInt32(decoders.count)))
+		let list = decoders.prefix(count).map { d -> String in
+			var d = d
+			return "\(d.index) \(String.fromBuffer(&d.name.0, length: 16).trimmingCharacters(in: CharacterSet(charactersIn: "\0")))\(d.h265 ? " h265" : "")"
+		}
+		appNote("[decoder] \(list.joined(separator: ", "))")
 
 		var parsecClientCfg = ParsecClientConfig()
 		parsecClientCfg.video.0.decoderIndex = 1
@@ -454,6 +497,7 @@ class ParsecSDKBridge: ParsecService {
 
 		self.startBackgroundTask()
 		didReleaseOnConnect = false
+		didSetDimensions = false
 
 		let status = ParsecClientConnect(_parsec, &parsecClientCfg, NetworkHandler.clinfo?.session_id, peerID)
 
@@ -550,6 +594,8 @@ class ParsecSDKBridge: ParsecService {
 		if probeToken != 0 && !stream1Drawn {
 			ParsecClientSetDimensions(_parsec, 1, UInt32(width), UInt32(height), Float(scale))
 		}
+		if !didSetDimensions { dimsSetAt = CACurrentMediaTime() }
+		didSetDimensions = true
 
 		let oldSize = CGSize(width: CGFloat(clientWidth), height: CGFloat(clientHeight))
 		clientWidth = Float(width)
@@ -644,6 +690,8 @@ class ParsecSDKBridge: ParsecService {
 			return
 		}
 		switch event.id {
+		case ParsecUserDataType.clipboard.rawValue:
+			ClipboardSync.shared.receive(String(cString: pointer!.assumingMemoryBound(to: CChar.self)))
 		case 11:
 			do {
 				let decoder = JSONDecoder()
@@ -658,6 +706,7 @@ class ParsecSDKBridge: ParsecService {
 						DataManager.model.resolutionX = cfg.resolutionX
 						DataManager.model.resolutionY = cfg.resolutionY
 						DataManager.model.bitrate = cfg.encoderMaxBitrate
+						DataManager.model.encoderFPS = cfg.encoderFPS
 						DataManager.model.constantFps = cfg.fullFPS
 					}
 					if !self.didSetResolution {
@@ -676,7 +725,7 @@ class ParsecSDKBridge: ParsecService {
 				}
 
 			} catch {
-				print("error while parsing user data: \(error.localizedDescription)")
+				os_log("%{public}@", "error while parsing user data: \(error.localizedDescription)")
 			}
 		case 12:
 			do {
@@ -686,7 +735,7 @@ class ParsecSDKBridge: ParsecService {
 					DataManager.model.displayConfigs = config
 				}
 			} catch {
-				print("error while parsing user data: \(error.localizedDescription)")
+				os_log("%{public}@", "error while parsing user data: \(error.localizedDescription)")
 			}
 		default:
 			break
@@ -715,8 +764,30 @@ class ParsecSDKBridge: ParsecService {
 			mouseInfo.stream = event.cursor.stream
 		}
 		let prevHidden = mouseInfo.cursorHidden
+		let prevRelative = mouseInfo.mousePositionRelative
 		mouseInfo.cursorHidden = event.cursor.hidden
 		mouseInfo.mousePositionRelative = event.cursor.relative
+
+		// cursor events are the only time the host tells us where its cursor is, so follow it, a mouse
+		// on the host or another guest may have moved it. an event right after our own move is just
+		// that move coming back, and before setFrame the sdk has no dims to scale the position with
+		let isEcho = CACurrentMediaTime() - lastMoveSent < 0.3
+		let settling = CACurrentMediaTime() - dimsSetAt < 1
+		// a cursor that shows up again is on the screen the host says, the iPad or the 2nd screen
+		let onStream = event.cursor.stream
+		if prevHidden && !event.cursor.hidden && !cursorAway && (onStream == 0 || stream1Live) {
+			mouseInfo.stream = onStream
+		}
+		// a report at the picture's top left corner carries no position
+		let scale = min(clientWidth / hostWidth, clientHeight / hostHeight)
+		let atOrigin = onStream == UInt8(DEFAULT_STREAM) && abs(Float(event.cursor.positionX) - (clientWidth - hostWidth * scale) / 2) < 1 && abs(Float(event.cursor.positionY) - (clientHeight - hostHeight * scale) / 2) < 1
+		// only follow positions on the screen the cursor is on here; while handed off the bridge moves it
+		if didSetDimensions && !settling && !atOrigin && !cursorAway && onStream == mouseInfo.stream
+			&& (prevHidden || prevRelative || !isEcho) && !event.cursor.relative && !event.cursor.hidden {
+			let bounds = onStream == UInt8(DEFAULT_STREAM) ? CGSize(width: CGFloat(clientWidth), height: CGFloat(clientHeight)) : stream1ClientSize
+			mouseInfo.mouseX = ParsecSDKBridge.clamp(Int32(clamping: event.cursor.positionX), minValue: 0, maxValue: Int32(bounds.width))
+			mouseInfo.mouseY = ParsecSDKBridge.clamp(Int32(clamping: event.cursor.positionY), minValue: 0, maxValue: Int32(bounds.height))
+		}
 
 		if event.cursor.imageUpdate || !sawCursor {
 			sawCursor = true
@@ -734,14 +805,6 @@ class ParsecSDKBridge: ParsecService {
 			}
 			mouseInfo.cursorWidth = Int(width)
 			mouseInfo.cursorHeight = Int(height)
-
-			if prevHidden && !event.cursor.hidden {
-				mouseInfo.mouseX = Int32(event.cursor.positionX)
-				mouseInfo.mouseY = Int32(event.cursor.positionY)
-				if !cursorAway && (event.cursor.stream == 0 || stream1Live) {
-					mouseInfo.stream = event.cursor.stream
-				}
-			}
 
 			mouseInfo.cursorHotX = Int(event.cursor.hotX)
 			mouseInfo.cursorHotY = Int(event.cursor.hotY)
@@ -1017,6 +1080,7 @@ class ParsecSDKBridge: ParsecService {
 		mouseInfo.stream = stream
 		mouseInfo.mouseX = ParsecSDKBridge.clamp(x, minValue: 0, maxValue: Int32(bounds.width))
 		mouseInfo.mouseY = ParsecSDKBridge.clamp(y, minValue: 0, maxValue: Int32(bounds.height))
+		lastMoveSent = CACurrentMediaTime()
 		var motionMessage = ParsecMessage()
 		motionMessage.type = MESSAGE_MOUSE_MOTION
 		motionMessage.mouseMotion.x = mouseInfo.mouseX
@@ -1327,6 +1391,7 @@ class ParsecSDKBridge: ParsecService {
 		videoConfig.video[0].resolutionX = DataManager.model.resolutionX
 		videoConfig.video[0].resolutionY = DataManager.model.resolutionY
 		videoConfig.video[0].encoderMaxBitrate = DataManager.model.bitrate
+		videoConfig.video[0].encoderFPS = SettingsHandler.frameRate
 		videoConfig.video[0].fullFPS = DataManager.model.constantFps
 		videoConfig.video[0].output = DataManager.model.output
 		if let output = DataManager.model.stream1Output {

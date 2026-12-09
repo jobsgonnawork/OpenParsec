@@ -39,19 +39,50 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 	private let inFlight = DispatchSemaphore(value: 3)
 	private var planes: [(y: MTLTexture, c: MTLTexture)?] = [nil, nil, nil]
 	private var current = -1
-	private(set) var frameSize = CGSize.zero
-	let stream: UInt8
+	private var newFrame = false
+	private var frameSize = CGSize.zero
 	let updateImage: () -> Void
 
 	var device: MTLDevice { queue.device }
 
-	private var lastWidth: CGFloat = 1.0
+	private var lastSize: CGSize = .zero
 	private var lastScale: CGFloat = 0
+
+	private let lock = NSLock()
+	private var running = false
+	private var redraw = true
+	private var layer: CAMetalLayer?
+	private var pollTimeout: UInt32 = 16
+	private let stopped = DispatchSemaphore(value: 0)
+	private var lastCommitted: MTLCommandBuffer?
+
 	private var drawnFrames = 0
 	private var lastRateSample = CACurrentMediaTime()
-	private var lastDrawAt: CFTimeInterval = 0
-	private var drawIntervals: [CFTimeInterval] = []
-	private var uploadedFrames = 0
+	private var arrivals = 0
+	private var lastArrival: CFTimeInterval = 0
+	private var lastShownArrival: CFTimeInterval = 0
+	private var arrivalGaps: [CFTimeInterval] = []
+	private var waited: CFTimeInterval = 0
+	private var uploading: CFTimeInterval = 0
+	private var polls = 0
+	private var ticks = 0
+	private var gpu: CFTimeInterval = 0
+	private var gpuCount = 0
+	private var shown: CFTimeInterval = 0
+	private var shownCount = 0
+	private var collectStats = SettingsHandler.showRenderStats
+	private var gpuErrorSeen = false
+
+	// the video stream this draws: 0 on the iPad, 1 on an external monitor
+	let stream: UInt8
+	private var shownFrameSize = CGSize.zero
+	// size of the last frame, for drawing the cursor over it on the main thread
+	var lastFrameSize: CGSize {
+		lock.lock()
+		defer { lock.unlock() }
+		return shownFrameSize
+	}
+	private var newFrames = 0
 	private var rateSamples = 0
 
 	// stream 0 freeze watch: the video stops while the cursor, drawn locally, keeps moving
@@ -92,22 +123,89 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 	func reset() {
 		planes = [nil, nil, nil]
 		current = -1
-		if stream != UInt8(DEFAULT_STREAM) {
-			// stream 1 can be turned off and on again, send its dimensions again with the next frame
-			lastWidth = 1.0
-		}
-		lastDrawAt = 0
-		drawIntervals.removeAll()
+		lastArrival = 0
+		lastShownArrival = 0
 		lastUploadAt = 0
 		freezeFrom = 0
 		refreshedAt = 0
+		lock.lock()
+		redraw = true
+		if stream != UInt8(DEFAULT_STREAM) {
+			// stream 1 can be turned off and on again, send its dimensions again on the next tick
+			lastSize = .zero
+		}
+		lock.unlock()
+	}
+
+	func setRunning(_ run: Bool, layer: CAMetalLayer?, fps: Int) {
+		lock.lock()
+		guard run != running else {
+			lock.unlock()
+			return
+		}
+		running = run
+		if run {
+			redraw = true
+			gpuErrorSeen = false
+			self.layer = layer
+			pollTimeout = UInt32(max(1000 / max(fps, 1), 8))
+		}
+		lock.unlock()
+		if run {
+			let t = Thread { [weak self] in self?.loop() }
+			t.name = "OpenParsec render \(stream)"
+			t.qualityOfService = .userInteractive
+			t.start()
+		} else {
+			stopped.wait()
+			lastCommitted?.waitUntilScheduled()
+			lastCommitted = nil
+		}
+	}
+
+	private func loop() {
+		while true {
+			lock.lock()
+			let go = running
+			let timeout = pollTimeout
+			lock.unlock()
+			guard go else { break }
+			inFlight.wait()
+			let pollStart = CACurrentMediaTime()
+			let uploadedBefore = uploading
+			let status = CParsec.pollFrame(stream: stream, timeout: timeout, callback: frameCallback, opaque: Unmanaged.passUnretained(self).toOpaque())
+			if stream == UInt8(DEFAULT_STREAM) {
+				watchFreeze(status)
+			}
+			waited += CACurrentMediaTime() - pollStart - (uploading - uploadedBefore)
+			polls += 1
+			lock.lock()
+			let want = redraw || newFrame
+			redraw = false
+			lock.unlock()
+			if want {
+				newFrame = false
+				present()
+			} else {
+				inFlight.signal()
+			}
+			publishStats()
+			if status == PARSEC_NOT_RUNNING {
+				usleep(useconds_t(timeout) * 1000)
+			}
+		}
+		stopped.signal()
 	}
 
 	fileprivate func upload(_ f: ParsecFrame, _ image: UnsafeRawPointer) {
 		// the reconnect screen waits for the iPad's own picture, not the external display's
-		if stream == UInt8(DEFAULT_STREAM), let next = ParsecBackgroundManager.shared.onNextFrame {
-			ParsecBackgroundManager.shared.onNextFrame = nil
-			next()
+		if stream == UInt8(DEFAULT_STREAM) {
+			DispatchQueue.main.async {
+				if let next = ParsecBackgroundManager.shared.onNextFrame {
+					ParsecBackgroundManager.shared.onNextFrame = nil
+					next()
+				}
+			}
 		}
 		let w = Int(f.width), h = Int(f.height), stride = Int(f.fullWidth), rows = Int(f.fullHeight)
 		guard f.isWholeNV12 else {
@@ -116,19 +214,155 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 			return
 		}
 		lastUploadAt = CACurrentMediaTime()
+		newFrames += 1
 		let slot = (current + 1) % planes.count
 		if planes[slot]?.y.width != w || planes[slot]?.y.height != h {
 			planes[slot] = makePlanes(w, h)
 		}
 		guard let p = planes[slot] else { return }
+		let started = CACurrentMediaTime()
+		if lastArrival > 0 { arrivalGaps.append(started - lastArrival) }
+		lastArrival = started
 		p.y.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: image, bytesPerRow: stride)
 		p.c.replace(region: MTLRegionMake2D(0, 0, (w + 1) / 2, (h + 1) / 2), mipmapLevel: 0, withBytes: image + stride * rows, bytesPerRow: stride)
+		uploading += CACurrentMediaTime() - started
+		arrivals += 1
 		current = slot
+		newFrame = true
 		frameSize = CGSize(width: w, height: h)
-		uploadedFrames += 1
+		lock.lock()
+		shownFrameSize = frameSize
+		lock.unlock()
 		if stream == UInt8(DEFAULT_STREAM), #available(iOS 15.0, *) {
 			PictureInPictureManager.shared.feedFrame(f, image)
 		}
+	}
+
+	private func makePlanes(_ w: Int, _ h: Int) -> (y: MTLTexture, c: MTLTexture)? {
+		let yd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: w, height: h, mipmapped: false)
+		let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: (w + 1) / 2, height: (h + 1) / 2, mipmapped: false)
+		guard let y = queue.device.makeTexture(descriptor: yd), let c = queue.device.makeTexture(descriptor: cd) else { return nil }
+		return (y, c)
+	}
+
+	private func present() {
+		lock.lock()
+		let layer = self.layer
+		lock.unlock()
+		guard let drawable = layer?.nextDrawable() else {
+			retryPresent()
+			return
+		}
+		let pass = MTLRenderPassDescriptor()
+		pass.colorAttachments[0].texture = drawable.texture
+		pass.colorAttachments[0].loadAction = .clear
+		pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+		pass.colorAttachments[0].storeAction = .store
+		guard let cb = queue.makeCommandBuffer(), let enc = cb.makeRenderCommandEncoder(descriptor: pass) else {
+			retryPresent()
+			return
+		}
+		if current >= 0, let p = planes[current] {
+			let d = CGSize(width: drawable.texture.width, height: drawable.texture.height)
+			let s = min(d.width / frameSize.width, d.height / frameSize.height)
+			let w = frameSize.width * s
+			let h = frameSize.height * s
+			enc.setViewport(MTLViewport(originX: Double((d.width - w) / 2), originY: Double((d.height - h) / 2), width: Double(w), height: Double(h), znear: 0, zfar: 1))
+			enc.setRenderPipelineState(pipeline)
+			enc.setFragmentTexture(p.y, index: 0)
+			enc.setFragmentTexture(p.c, index: 1)
+			enc.setFragmentSamplerState(sampler, index: 0)
+			enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+		}
+		enc.endEncoding()
+		#if !targetEnvironment(simulator)
+		let arrivedAt = collectStats && lastArrival > lastShownArrival ? lastArrival : 0
+		lastShownArrival = lastArrival
+		if arrivedAt > 0 {
+			drawable.addPresentedHandler { [weak self] d in
+				let at = d.presentedTime
+				guard at > 0, let self = self else { return }
+				self.lock.lock()
+				self.shown += at - arrivedAt
+				self.shownCount += 1
+				self.lock.unlock()
+			}
+		}
+		#endif
+		cb.present(drawable)
+		let sem = inFlight
+		let collect = collectStats
+		cb.addCompletedHandler { [weak self] cb in
+			sem.signal()
+			guard let self = self else { return }
+			self.lock.lock()
+			if collect && cb.error == nil {
+				self.gpu += cb.gpuEndTime - cb.gpuStartTime
+				self.gpuCount += 1
+			}
+			let firstError = cb.error != nil && !self.gpuErrorSeen
+			if firstError { self.gpuErrorSeen = true }
+			self.lock.unlock()
+			if firstError, let error = cb.error as NSError? {
+				appNote("[render] gpu error \(error.code): \(error.localizedDescription)")
+			}
+		}
+		cb.commit()
+		lastCommitted = cb
+		drawnFrames += 1
+	}
+
+	private func retryPresent() {
+		lock.lock()
+		redraw = true
+		lock.unlock()
+		inFlight.signal()
+	}
+
+	private func publishStats() {
+		let now = CACurrentMediaTime()
+		let elapsed = now - lastRateSample
+		guard elapsed >= 1 else { return }
+		if elapsed <= 2 {
+			lock.lock()
+			let line = collectStats ? statsLine(elapsed) : ""
+			lock.unlock()
+			let rate = Double(drawnFrames) / elapsed
+			if stream == UInt8(DEFAULT_STREAM) {
+				DispatchQueue.main.async {
+					CParsec.drawRate = rate
+					CParsec.renderStats = line
+				}
+			}
+		}
+		rateSamples += 1
+		if rateSamples % 5 == 0 {
+			let what = stream == UInt8(DEFAULT_STREAM) ? "" : String(format: ", drawable %.0fx%.0f", layer?.drawableSize.width ?? 0, layer?.drawableSize.height ?? 0)
+			appNote(String(format: "[stream%d] %.1f new frames/s, %.0fx%.0f%@, %@", Int(stream), Double(newFrames) / elapsed, frameSize.width, frameSize.height, what, CParsec.streamMetrics(stream)))
+		}
+		newFrames = 0
+		lock.lock()
+		ticks = 0
+		gpu = 0
+		gpuCount = 0
+		shown = 0
+		shownCount = 0
+		lock.unlock()
+		drawnFrames = 0
+		lastRateSample = now
+		collectStats = SettingsHandler.showRenderStats
+		arrivals = 0
+		arrivalGaps.removeAll()
+		waited = 0
+		uploading = 0
+		polls = 0
+	}
+
+	private func statsLine(_ elapsed: CFTimeInterval) -> String {
+		let ms = { (t: CFTimeInterval, n: Int) in n > 0 ? String(format: "%.1f", t * 1000 / Double(n)) : "-" }
+		let mean = arrivalGaps.isEmpty ? 0 : arrivalGaps.reduce(0, +) / Double(arrivalGaps.count)
+		let jitter = arrivalGaps.isEmpty ? 0 : (arrivalGaps.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(arrivalGaps.count)).squareRoot()
+		return "New \(Int((Double(arrivals) / elapsed).rounded()))fps    Wait \(ms(waited, polls))ms    Upload \(ms(uploading, arrivals))ms    GPU \(ms(gpu, gpuCount))ms    Shown \(ms(shown, shownCount))ms    Jitter \(String(format: "%.1f", jitter * 1000))ms    Refresh \(Int((Double(ticks) / elapsed).rounded()))Hz"
 	}
 
 	// Logs when stream 0 stops getting frames and when they come back, with what PollFrame returned
@@ -163,7 +397,7 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 		if inputAt > lastUploadAt && now - inputAt > 2 && now - refreshedAt > 5 {
 			refreshedAt = now
 			appNote(String(format: "[freeze] stuck %.1f s after input, refreshing the video, polls %@, rejected %d, %@", now - inputAt, pollSummary(), rejectedFrames, CParsec.streamMetrics(stream)))
-			CParsec.refreshVideo()
+			DispatchQueue.main.async { CParsec.refreshVideo() }
 		} else if now - freezeLoggedAt > 10 {
 			freezeLoggedAt = now
 			appNote(String(format: "[freeze] still none after %.1f s, polls %@, rejected %d, %@", gap, pollSummary(), rejectedFrames, CParsec.streamMetrics(stream)))
@@ -174,96 +408,33 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 		"[" + pollCounts.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: " ") + "]"
 	}
 
-	private func makePlanes(_ w: Int, _ h: Int) -> (y: MTLTexture, c: MTLTexture)? {
-		let yd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: w, height: h, mipmapped: false)
-		let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: (w + 1) / 2, height: (h + 1) / 2, mipmapped: false)
-		guard let y = queue.device.makeTexture(descriptor: yd), let c = queue.device.makeTexture(descriptor: cd) else { return nil }
-		return (y, c)
-	}
-
 	func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { }
 
 	func draw(in view: MTKView) {
-		let deltaWidth: CGFloat = view.frame.size.width - lastWidth
-		if deltaWidth > 0.1 || deltaWidth < -0.1 || abs(view.contentScaleFactor - lastScale) > 0.01 {
+		var changed = false
+		let sizeInPoints = view.bounds.size
+		if sizeInPoints != lastSize || abs(view.contentScaleFactor - lastScale) > 0.01 {
 			if stream == UInt8(DEFAULT_STREAM) {
-				CParsec.setFrame(view.frame.size.width, view.frame.size.height, view.contentScaleFactor)
+				CParsec.setFrame(sizeInPoints.width, sizeInPoints.height, view.contentScaleFactor)
 			} else {
-				CParsec.setStreamDimensions(stream: stream, view.frame.size.width, view.frame.size.height, view.contentScaleFactor)
-				appNote("[stream\(stream)] dimensions \(Int(view.frame.size.width))x\(Int(view.frame.size.height))@\(view.contentScaleFactor)")
+				CParsec.setStreamDimensions(stream: stream, sizeInPoints.width, sizeInPoints.height, view.contentScaleFactor)
+				appNote("[stream\(stream)] dimensions \(Int(sizeInPoints.width))x\(Int(sizeInPoints.height))@\(view.contentScaleFactor)")
 			}
-			lastWidth = view.frame.size.width
+			lastSize = sizeInPoints
 			lastScale = view.contentScaleFactor
+			changed = true
 		}
 		let size = CGSize(width: (view.bounds.width * view.contentScaleFactor).rounded(), height: (view.bounds.height * view.contentScaleFactor).rounded())
 		if view.drawableSize != size {
 			view.drawableSize = size
+			changed = true
 		}
-
-		let tickAt = CACurrentMediaTime()
-		if lastDrawAt > 0 {
-			drawIntervals.append(tickAt - lastDrawAt)
-			if drawIntervals.count > 32 {
-				drawIntervals.removeFirst()
-			}
-		}
-		lastDrawAt = tickAt
-		var fps = view.preferredFramesPerSecond > 0 ? view.preferredFramesPerSecond : 60
-		if drawIntervals.count == 32, let tick = drawIntervals.min(), tick > 0 {
-			fps = max(Int((1 / tick).rounded()), 30)
-		}
-		// both renderers poll on the main thread, so only stream 0 may wait for its frame
-		let timeout = stream == UInt8(DEFAULT_STREAM) ? UInt32(max(1000 / fps, 8)) : 1
-
-		inFlight.wait()
-		let polled = CParsec.pollFrame(stream: stream, timeout: timeout, callback: frameCallback, opaque: Unmanaged.passUnretained(self).toOpaque())
-		if stream == UInt8(DEFAULT_STREAM) {
-			watchFreeze(polled)
-		}
-
-		guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-			  let cb = queue.makeCommandBuffer(), let enc = cb.makeRenderCommandEncoder(descriptor: pass) else {
-			inFlight.signal()
-			return
-		}
-		if current >= 0, let p = planes[current] {
-			let d = view.drawableSize
-			let s = min(d.width / frameSize.width, d.height / frameSize.height)
-			let w = frameSize.width * s
-			let h = frameSize.height * s
-			enc.setViewport(MTLViewport(originX: Double((d.width - w) / 2), originY: Double((d.height - h) / 2), width: Double(w), height: Double(h), znear: 0, zfar: 1))
-			enc.setRenderPipelineState(pipeline)
-			enc.setFragmentTexture(p.y, index: 0)
-			enc.setFragmentTexture(p.c, index: 1)
-			enc.setFragmentSamplerState(sampler, index: 0)
-			enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-		}
-		enc.endEncoding()
-		cb.present(drawable)
-		let sem = inFlight
-		cb.addCompletedHandler { _ in sem.signal() }
-		cb.commit()
-
-		drawnFrames += 1
-		let now = CACurrentMediaTime()
-		let elapsed = now - lastRateSample
-		if elapsed >= 1 {
-			if stream == UInt8(DEFAULT_STREAM) {
-				if elapsed <= 2 {
-					CParsec.drawRate = Double(drawnFrames) / elapsed
-				}
-				if rateSamples % 5 == 0 {
-					appNote(String(format: "[stream0] %.1f new frames/s, %.0fx%.0f, %@", Double(uploadedFrames) / elapsed, frameSize.width, frameSize.height, CParsec.streamMetrics(stream)))
-				}
-			} else if rateSamples % 5 == 0 {
-				appNote(String(format: "[stream%d] %.1f new frames/s, %.0fx%.0f, drawable %.0fx%.0f, %@", Int(stream), Double(uploadedFrames) / elapsed, frameSize.width, frameSize.height, view.drawableSize.width, view.drawableSize.height, CParsec.stream1Metrics()))
-			}
-			rateSamples += 1
-			uploadedFrames = 0
-			drawnFrames = 0
-			lastRateSample = now
-		}
-
+		let fps = view.preferredFramesPerSecond > 0 ? view.preferredFramesPerSecond : 60
+		lock.lock()
+		ticks += 1
+		pollTimeout = UInt32(max(1000 / fps, 8))
+		if changed { redraw = true }
+		lock.unlock()
 		updateImage()
 	}
 }

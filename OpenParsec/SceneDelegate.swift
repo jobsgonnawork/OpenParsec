@@ -7,7 +7,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 	var window: UIWindow?
 
 	func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
-		if connectionOptions.shortcutItem?.type == ParsecBackgroundManager.reconnectShortcut {
+		if connectionOptions.shortcutItem?.type == ParsecBackgroundManager.reconnectShortcut || connectionOptions.userActivities.contains(where: { $0.activityType == ParsecBackgroundManager.reconnectActivity }) {
 			ParsecBackgroundManager.shared.reconnectPending = true
 		}
 		ParsecBackgroundManager.shared.updateShortcut()
@@ -16,6 +16,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 		if let windowScene = scene as? UIWindowScene {
 		    let window = UIWindow(windowScene: windowScene)
 		    window.rootViewController = UIHostingController(rootView: contentView)
+		    window.overrideUserInterfaceStyle = appScheme == .dark ? .dark : .light
+		    window.tintColor = UIColor(named: "AccentColor")
 		    self.window = window
 		    window.makeKeyAndVisible()
 		}
@@ -28,6 +30,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 		}
 		reconnect()
 		completionHandler(true)
+	}
+
+	func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+		guard userActivity.activityType == ParsecBackgroundManager.reconnectActivity, !ParsecBackgroundManager.shared.hasActiveConnection, !ParsecBackgroundManager.shared.isMarkedForReconnect, let reconnect = ParsecBackgroundManager.shared.onShortcutReconnect else { return }
+		reconnect()
 	}
 
 	func sceneDidDisconnect(_ scene: UIScene) {
@@ -141,13 +148,18 @@ class ExternalStreamViewController: UIViewController {
 		view.backgroundColor = .black
 
 		if let device = MTLCreateSystemDefaultDevice(), let renderer = ParsecMetalRenderer(device, stream: 1, { [weak self] in self?.updateCursor() }) {
-			let mtk = MTKView(frame: view.bounds, device: device)
+			let mtk = StreamMetalView(frame: view.bounds, device: device)
 			mtk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 			mtk.colorPixelFormat = .bgra8Unorm
 			mtk.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 			mtk.autoResizeDrawable = false
 			mtk.isPaused = true
 			mtk.delegate = renderer
+			// the renderer draws on its own thread while the view runs and is on screen
+			mtk.onRunChange = { [weak mtk] run in
+				guard let mtk = mtk else { return }
+				renderer.setRunning(run, layer: mtk.layer as? CAMetalLayer, fps: mtk.preferredFramesPerSecond)
+			}
 			view.addSubview(mtk)
 			metalView = mtk
 			self.renderer = renderer
@@ -217,7 +229,7 @@ class ExternalStreamViewController: UIViewController {
 	// runs after every stream 1 draw, the cursor is drawn here while the host has it on this screen
 	private func updateCursor() {
 		let info = CParsec.mouseInfo
-		guard info.stream == 1, !info.cursorHidden, let img = info.cursorImg, let frame = renderer?.frameSize, frame.width > 0, frame.height > 0 else {
+		guard info.stream == 1, !info.cursorHidden, let img = info.cursorImg, let frame = renderer?.lastFrameSize, frame.width > 0, frame.height > 0 else {
 			cursorView.isHidden = true
 			return
 		}
