@@ -209,11 +209,40 @@ class SecondScreenWindowSceneDelegate: UIResponder, UIWindowSceneDelegate {
 		self.window = window
 	}
 
-	// the iPad window went to the background first and left the stream running for this one
-	func sceneDidEnterBackground(_ scene: UIScene) {
+	private var pendingPause: DispatchWorkItem?
+
+	private var mainScene: (UIScene, SceneDelegate)? {
 		guard let main = UIApplication.shared.connectedScenes.first(where: { $0.delegate is SceneDelegate }),
-			  main.activationState == .background, let delegate = main.delegate as? SceneDelegate else { return }
-		delegate.sceneDidEnterBackground(main)
+			  let delegate = main.delegate as? SceneDelegate else { return nil }
+		return (main, delegate)
+	}
+
+	// the iPad window went to the background first and left the stream running for this one; moving
+	// this window to the monitor hides it for a moment, so wait before pausing
+	func sceneDidEnterBackground(_ scene: UIScene) {
+		pendingPause?.cancel()
+		let work = DispatchWorkItem { [weak self] in
+			guard let self = self, let (main, delegate) = self.mainScene, main.activationState == .background,
+				  scene.activationState == .background else { return }
+			appNote("[background] both windows hidden")
+			delegate.sceneDidEnterBackground(main)
+		}
+		pendingPause = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+	}
+
+	// coming back while the iPad window stays hidden: resume what the iPad window paused
+	func sceneWillEnterForeground(_ scene: UIScene) {
+		pendingPause?.cancel()
+		guard let (main, delegate) = mainScene, main.activationState == .background else { return }
+		delegate.sceneWillEnterForeground(main)
+	}
+
+	func sceneDidBecomeActive(_ scene: UIScene) {
+		guard let (main, delegate) = mainScene, main.activationState == .background,
+			  ParsecBackgroundManager.shared.isPaused else { return }
+		appNote("[foreground] 2nd screen window back, resuming")
+		delegate.sceneDidBecomeActive(main)
 	}
 
 	func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
@@ -397,6 +426,13 @@ class ExternalStreamViewController: UIViewController {
 		cursorView.isHidden = true
 		if !streaming {
 			renderer?.reset()
+		} else {
+			// the host sends nothing while its screen is still, so a fresh window would stay black
+			DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+				guard let self = self, self.metalView?.isPaused == false, self.renderer?.lastFrameSize == .zero else { return }
+				appNote("[external] no picture yet, asking the host for one")
+				CParsec.refreshVideo()
+			}
 		}
 	}
 

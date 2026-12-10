@@ -136,6 +136,7 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 		refreshedAt = 0
 		lock.lock()
 		redraw = true
+		shownFrameSize = .zero
 		if stream != UInt8(DEFAULT_STREAM) {
 			// stream 1 can be turned off and on again, send its dimensions again on the next tick
 			lastSize = .zero
