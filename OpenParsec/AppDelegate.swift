@@ -8,6 +8,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 		// Override point for customization after application launch.
 		signal(SIGPIPE, SIG_IGN)
 		CrashLog.start()
+		// which window holds the pointer: with the 2nd screen in a window, an unlocked one wanders off
+		NotificationCenter.default.addObserver(forName: UIPointerLockState.didChangeNotification, object: nil, queue: .main) { note in
+			guard let scene = note.userInfo?[UIPointerLockState.sceneUserInfoKey] as? UIWindowScene else { return }
+			appNote("[input] pointer \(scene.pointerLockState?.isLocked == true ? "locked" : "not locked") in \(scene.session.configuration.name ?? "-")")
+		}
 		UTMViewControllerPatches.patchAll()
 		// dont interrupt music / other apps audio, mix instead
 		try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])

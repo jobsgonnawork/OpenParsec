@@ -272,6 +272,10 @@ class ExternalStreamViewController: UIViewController {
 		super.init(coder: coder)
 	}
 
+	// the mouse drives the host through GCMouse deltas in both windows, so the system pointer must
+	// stay locked and hidden here too, or it wanders off on its own over the monitor
+	override var prefersPointerLocked: Bool { inWindow }
+
 	private var metalView: MTKView?
 	private var renderer: ParsecMetalRenderer?
 	private let waitingLabel = UILabel()
@@ -305,6 +309,9 @@ class ExternalStreamViewController: UIViewController {
 
 		cursorView.isHidden = true
 		view.addSubview(cursorView)
+		if inWindow {
+			view.addInteraction(UIPointerInteraction(delegate: self))
+		}
 
 		waitingLabel.text = "OpenParsec: waiting for the 2nd screen"
 		waitingLabel.textColor = UIColor.white.withAlphaComponent(0.5)
@@ -443,5 +450,11 @@ class ExternalStreamViewController: UIViewController {
 		CParsec.stream1Drawn = false
 		// a monitor nobody is looking at shouldn't keep eating bandwidth
 		CParsec.stopStream1()
+	}
+}
+
+extension ExternalStreamViewController: UIPointerInteractionDelegate {
+	func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+		UIPointerStyle.hidden()
 	}
 }

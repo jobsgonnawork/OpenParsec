@@ -72,7 +72,8 @@ final class ConnectionLog: ObservableObject {
 		lock.unlock()
 		for item in fresh {
 			if item.text.hasPrefix("[stream1") || item.text.hasPrefix("[external]") || item.text.hasPrefix("[cursor]")
-				|| item.text.hasPrefix("[stream0") || item.text.hasPrefix("[freeze]") {
+				|| item.text.hasPrefix("[stream0") || item.text.hasPrefix("[freeze]") || item.text.hasPrefix("[input]")
+				|| item.text.hasPrefix("[background]") || item.text.hasPrefix("[foreground]") {
 				probeLines.append("\(clock.string(from: item.at)) \(item.text)")
 			}
 			if let last = entries.indices.last, entries[last].text == item.text {
