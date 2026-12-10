@@ -293,6 +293,15 @@ class ExternalStreamViewController: UIViewController {
 		askForSize()
 	}
 
+	// a window moved from the iPad to the monitor keeps its size in points but not its pixels
+	override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+		super.traitCollectionDidChange(previous)
+		if inWindow, previous?.displayScale != traitCollection.displayScale {
+			appNote("[external] window now at scale \(traitCollection.displayScale)")
+			askForSize()
+		}
+	}
+
 	private func askForSize() {
 		var size = view.bounds.size
 		if inWindow, let screen = view.window?.windowScene?.screen {
