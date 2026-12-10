@@ -12,6 +12,8 @@ final class SettingsStore: ObservableObject {
 			"bitrate": 0,
 			"decoder": DecoderPref.h264.rawValue,
 			"cursorMode": CursorMode.touchpad.rawValue,
+			"cursorMomentum": true,
+			"tapToDrag": false,
 			"cursorScale": 0.5,
 			"mouseSensitivity": 1.0,
 			"optionAsCommand": false,
@@ -24,14 +26,23 @@ final class SettingsStore: ObservableObject {
 			"preferredFramesPerSecond": 60,
 			"showKeyboardButton": true,
 			"alwaysShowStatus": false,
+			"showRenderStats": false,
 			"enablePiP": false,
 			"startMuted": false,
+			"clipboardSync": false,
 			"autoReconnectEnabled": true,
 			"errorPrompts": false,
 			"showConnectionLog": true,
 			"autoConnectOnLaunch": false,
 			"savedZoomEnabled": false,
-			"savedConstantFps": false
+			"savedConstantFps": false,
+			"stream1Side": SecondScreenSide.right.rawValue,
+			"stream1Bitrate": 0,
+			"stream1Fps": 30,
+			"stream1Elsewhere": false,
+			"laptopHost": "",
+			"laptopPort": 26510,
+			"laptopToken": ""
 		])
 		// values saved back when saving was off would now always apply
 		if defaults.object(forKey: "saveSessionSettings") as? Bool == false {
@@ -69,6 +80,16 @@ final class SettingsStore: ObservableObject {
 	var cursorMode: CursorMode {
 		get { CursorMode(rawValue: defaults.integer(forKey: "cursorMode")) ?? .touchpad }
 		set { store(newValue.rawValue, "cursorMode") }
+	}
+
+	var cursorMomentum: Bool {
+		get { defaults.bool(forKey: "cursorMomentum") }
+		set { store(newValue, "cursorMomentum") }
+	}
+
+	var tapToDrag: Bool {
+		get { defaults.bool(forKey: "tapToDrag") }
+		set { store(newValue, "tapToDrag") }
 	}
 
 	var cursorScale: Double {
@@ -131,6 +152,11 @@ final class SettingsStore: ObservableObject {
 		set { store(newValue, "alwaysShowStatus") }
 	}
 
+	var showRenderStats: Bool {
+		get { defaults.bool(forKey: "showRenderStats") }
+		set { store(newValue, "showRenderStats") }
+	}
+
 	var enablePiP: Bool {
 		get { defaults.bool(forKey: "enablePiP") }
 		set { store(newValue, "enablePiP") }
@@ -139,6 +165,11 @@ final class SettingsStore: ObservableObject {
 	var startMuted: Bool {
 		get { defaults.bool(forKey: "startMuted") }
 		set { store(newValue, "startMuted") }
+	}
+
+	var clipboardSync: Bool {
+		get { defaults.bool(forKey: "clipboardSync") }
+		set { store(newValue, "clipboardSync") }
 	}
 
 	var autoReconnect: Bool {
@@ -170,6 +201,45 @@ final class SettingsStore: ObservableObject {
 		get { defaults.bool(forKey: "savedConstantFps") }
 		set { store(newValue, "savedConstantFps") }
 	}
+
+	// where the 2nd host display sits next to the first, the cursor crosses over on that edge
+	var stream1Side: SecondScreenSide {
+		get { SecondScreenSide(rawValue: defaults.integer(forKey: "stream1Side")) ?? .right }
+		set { store(newValue.rawValue, "stream1Side") }
+	}
+
+	var stream1Bitrate: Int {
+		get { defaults.integer(forKey: "stream1Bitrate") }
+		set { store(newValue, "stream1Bitrate") }
+	}
+
+	var stream1Fps: Int {
+		get { defaults.integer(forKey: "stream1Fps") }
+		set { store(newValue, "stream1Fps") }
+	}
+
+	// the 2nd host display is watched on another device (e.g. Add Screens in the desktop client),
+	// so without a monitor here the cursor still leaves the iPad on the Position edge
+	var stream1Elsewhere: Bool {
+		get { defaults.bool(forKey: "stream1Elsewhere") }
+		set { store(newValue, "stream1Elsewhere") }
+	}
+
+	// LaptopMouse on a laptop that shows the 2nd screen, the cursor goes to that laptop's own mouse
+	var laptopHost: String {
+		get { defaults.string(forKey: "laptopHost") ?? "" }
+		set { store(newValue, "laptopHost") }
+	}
+
+	var laptopPort: Int {
+		get { defaults.integer(forKey: "laptopPort") }
+		set { store(newValue, "laptopPort") }
+	}
+
+	var laptopToken: String {
+		get { defaults.string(forKey: "laptopToken") ?? "" }
+		set { store(newValue, "laptopToken") }
+	}
 }
 
 struct SettingsHandler {
@@ -178,6 +248,8 @@ struct SettingsHandler {
 	static var bitrate: Int { get { SettingsStore.shared.bitrate } set { SettingsStore.shared.bitrate = newValue } }
 	static var decoder: DecoderPref { get { SettingsStore.shared.decoder } set { SettingsStore.shared.decoder = newValue } }
 	static var cursorMode: CursorMode { get { SettingsStore.shared.cursorMode } set { SettingsStore.shared.cursorMode = newValue } }
+	static var cursorMomentum: Bool { get { SettingsStore.shared.cursorMomentum } set { SettingsStore.shared.cursorMomentum = newValue } }
+	static var tapToDrag: Bool { get { SettingsStore.shared.tapToDrag } set { SettingsStore.shared.tapToDrag = newValue } }
 	static var cursorScale: Double { get { SettingsStore.shared.cursorScale } set { SettingsStore.shared.cursorScale = newValue } }
 	static var mouseSensitivity: Double { get { SettingsStore.shared.mouseSensitivity } set { SettingsStore.shared.mouseSensitivity = newValue } }
 	static var optionAsCommand: Bool { get { SettingsStore.shared.optionAsCommand } set { SettingsStore.shared.optionAsCommand = newValue } }
@@ -188,14 +260,24 @@ struct SettingsHandler {
 	static var reverseScrollDirection: Bool { get { SettingsStore.shared.reverseScrollDirection } set { SettingsStore.shared.reverseScrollDirection = newValue } }
 	static var scrollSensitivity: Double { get { SettingsStore.shared.scrollSensitivity } set { SettingsStore.shared.scrollSensitivity = newValue } }
 	static var preferredFramesPerSecond: Int { get { SettingsStore.shared.preferredFramesPerSecond } set { SettingsStore.shared.preferredFramesPerSecond = newValue } }
+	static var frameRate: Int { preferredFramesPerSecond == 0 ? UIScreen.main.maximumFramesPerSecond : preferredFramesPerSecond }
 	static var showKeyboardButton: Bool { get { SettingsStore.shared.showKeyboardButton } set { SettingsStore.shared.showKeyboardButton = newValue } }
 	static var alwaysShowStatus: Bool { get { SettingsStore.shared.alwaysShowStatus } set { SettingsStore.shared.alwaysShowStatus = newValue } }
+	static var showRenderStats: Bool { get { SettingsStore.shared.showRenderStats } set { SettingsStore.shared.showRenderStats = newValue } }
 	static var enablePiP: Bool { get { SettingsStore.shared.enablePiP } set { SettingsStore.shared.enablePiP = newValue } }
 	static var startMuted: Bool { get { SettingsStore.shared.startMuted } set { SettingsStore.shared.startMuted = newValue } }
+	static var clipboardSync: Bool { get { SettingsStore.shared.clipboardSync } set { SettingsStore.shared.clipboardSync = newValue } }
 	static var autoReconnect: Bool { get { SettingsStore.shared.autoReconnect } set { SettingsStore.shared.autoReconnect = newValue } }
 	static var errorPrompts: Bool { get { SettingsStore.shared.errorPrompts } set { SettingsStore.shared.errorPrompts = newValue } }
 	static var showConnectionLog: Bool { get { SettingsStore.shared.showConnectionLog } set { SettingsStore.shared.showConnectionLog = newValue } }
 	static var autoConnectOnLaunch: Bool { get { SettingsStore.shared.autoConnectOnLaunch } set { SettingsStore.shared.autoConnectOnLaunch = newValue } }
 	static var zoomEnabled: Bool { get { SettingsStore.shared.zoomEnabled } set { SettingsStore.shared.zoomEnabled = newValue } }
 	static var constantFps: Bool { get { SettingsStore.shared.constantFps } set { SettingsStore.shared.constantFps = newValue } }
+	static var stream1Side: SecondScreenSide { get { SettingsStore.shared.stream1Side } set { SettingsStore.shared.stream1Side = newValue } }
+	static var stream1Bitrate: Int { get { SettingsStore.shared.stream1Bitrate } set { SettingsStore.shared.stream1Bitrate = newValue } }
+	static var stream1Fps: Int { get { SettingsStore.shared.stream1Fps } set { SettingsStore.shared.stream1Fps = newValue } }
+	static var stream1Elsewhere: Bool { get { SettingsStore.shared.stream1Elsewhere } set { SettingsStore.shared.stream1Elsewhere = newValue } }
+	static var laptopHost: String { get { SettingsStore.shared.laptopHost } set { SettingsStore.shared.laptopHost = newValue } }
+	static var laptopPort: Int { get { SettingsStore.shared.laptopPort } set { SettingsStore.shared.laptopPort = newValue } }
+	static var laptopToken: String { get { SettingsStore.shared.laptopToken } set { SettingsStore.shared.laptopToken = newValue } }
 }

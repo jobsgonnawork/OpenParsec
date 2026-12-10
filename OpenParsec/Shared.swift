@@ -71,9 +71,19 @@ class SharedModel: ObservableObject {
 	@Published var resolutionX = 0
 	@Published var resolutionY = 0
 	@Published var bitrate = 0
+	@Published var encoderFPS = 0
 	@Published var hostDefaultBitrate = 0
 	@Published var constantFps = false
 	@Published var output = "none"
+	// display asked for on video stream 1 by the 2nd stream probe, nil while it is off
+	@Published var stream1Output: String?
+	// Off picked in the menu: the monitor doesn't start stream 1 again until the next connection
+	var stream1Off = false
+	// the display stream 1 showed last, so the monitor picks it again after a reconnect
+	var lastStream1Output: String?
+	// external display size in points, sent as video[1]'s resolution; 0 leaves it to the host
+	@Published var stream1ResolutionX = 0
+	@Published var stream1ResolutionY = 0
 	@Published var displayConfigs: [ParsecDisplayConfig] = []
 	@Published var isBlocked = false
 
@@ -84,8 +94,12 @@ class SharedModel: ObservableObject {
 		hostDefaultBitrate = 0
 		constantFps = false
 		output = "none"
+		stream1Output = nil
+		stream1Off = false
+		lastStream1Output = nil
 		displayConfigs = []
 		isBlocked = false
+		encoderFPS = 0
 	}
 }
 
@@ -94,6 +108,20 @@ class DataManager {
 }
 
 extension ParsecStatus {
+	var isPeerConnectionFailure: Bool {
+		self == NAT_ERR_PEER_PHASE || self == NAT_ERR_NO_CANDIDATES || self == NAT_ERR_STUN_PHASE
+	}
+
+	var isLocalNetworkFailure: Bool {
+		self == NAT_ERR_PEER_PHASE || self == NAT_ERR_NO_CANDIDATES
+	}
+
+	func connectionMessage(connecting: Bool = false) -> String {
+		let text = readable(connecting: connecting)
+		let message = text.contains("(code \(rawValue))") ? "\(text)." : "\(text) (code \(rawValue))."
+		guard connecting && isLocalNetworkFailure else { return message }
+		return message + "\n\nFor a host on the same Wi-Fi, allow OpenParsec in Settings → Privacy & Security → Local Network, then retry. If access is already allowed, check guest Wi-Fi/client isolation, VPN routing, and the host firewall. A working cellular connection does not confirm LAN access."
+	}
 	func readable(connecting: Bool = false) -> String {
 		switch self {
 		case WS_ERR_AUTH:               return "Authentication failed"

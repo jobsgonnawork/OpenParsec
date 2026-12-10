@@ -70,6 +70,14 @@ struct SettingsView: View {
 										Choice("Second Finger", RightClickPosition.secondFinger)
 									])
 								}
+								CatItem("Cursor Momentum") {
+									Toggle("", isOn: $settings.cursorMomentum)
+										.frame(width: 80)
+								}
+								CatItem("Tap to Drag") {
+									Toggle("", isOn: $settings.tapToDrag)
+										.frame(width: 80)
+								}
 								CatSlider("Pointer Speed", value: $settings.mouseSensitivity, in: 0.1...4, step: 0.1)
 								CatSlider("Cursor Size", value: $settings.cursorScale, in: 0.1...4, step: 0.1)
 								CatSlider("Scroll Speed", value: $settings.scrollSensitivity, in: 0.5...5, step: 0.5)
@@ -135,6 +143,10 @@ struct SettingsView: View {
 									Toggle("", isOn: $settings.alwaysShowStatus)
 										.frame(width: 80)
 								}
+								CatItem("Show Render Stats") {
+									Toggle("", isOn: $settings.showRenderStats)
+										.frame(width: 80)
+								}
 								CatItem("Show Menu Button") {
 									Toggle("", isOn: Binding(get: { !settings.noOverlay }, set: { settings.noOverlay = !$0 }))
 										.frame(width: 80)
@@ -159,7 +171,39 @@ struct SettingsView: View {
 									Toggle("", isOn: $settings.startMuted)
 										.frame(width: 80)
 								}
+								CatItem("Sync Clipboard") {
+									Toggle("", isOn: $settings.clipboardSync)
+										.frame(width: 80)
+								}
 							}
+							CatTitle("2nd Screen on a Laptop")
+							CatList {
+								CatItem("Laptop Address") {
+									TextField("192.168.1.20", text: $settings.laptopHost)
+										.keyboardType(.numbersAndPunctuation)
+										.autocapitalization(.none)
+										.disableAutocorrection(true)
+										.multilineTextAlignment(.trailing)
+										.frame(width: 160)
+								}
+								CatItem("Port") {
+									TextField("26510", value: $settings.laptopPort, formatter: NumberFormatter())
+										.keyboardType(.numberPad)
+										.multilineTextAlignment(.trailing)
+										.frame(width: 160)
+								}
+								CatItem("Token") {
+									TextField("same as LaptopMouse", text: $settings.laptopToken)
+										.autocapitalization(.none)
+										.disableAutocorrection(true)
+										.multilineTextAlignment(.trailing)
+										.frame(width: 160)
+								}
+							}
+							Text("With 2nd Screen > On Another Device on, the cursor goes to this laptop's own mouse past the Position edge. Run LaptopMouse there with the same token.")
+								.font(.footnote)
+								.opacity(0.6)
+								.padding(.horizontal)
 							CatTitle("Developer")
 							CatList {
 								CatItem("Auto Reconnect") {
@@ -175,6 +219,12 @@ struct SettingsView: View {
 								CatItem("Show Connection Log") {
 									Toggle("", isOn: $settings.showConnectionLog)
 										.frame(width: 80)
+								}
+								CatItem("Connection Log") {
+									Button(action: shareConnectionLog) {
+										Text("Share")
+											.foregroundColor(Color("AccentColor"))
+									}
 								}
 							}
 							Text(getVersionInfo())
@@ -199,6 +249,27 @@ struct SettingsView: View {
 		withAnimation(.easeInOut(duration: 0.24)) {
 			visible = false
 		}
+	}
+
+	func shareConnectionLog() {
+		let stamp = DateFormatter()
+		stamp.locale = Locale(identifier: "en_US_POSIX")
+		stamp.dateFormat = "yyyy-MM-dd HH:mm:ss xxx"
+		let name = DateFormatter()
+		name.locale = Locale(identifier: "en_US_POSIX")
+		name.dateFormat = "yyyy-MM-dd-HHmmss"
+		let device = UIDevice.current
+		let reports = DiagnosticReports.shared.files
+		let header = "OpenParsec \(getVersionInfo()), \(device.model) on \(device.systemName) \(device.systemVersion), \(stamp.string(from: Date()))" + (reports.isEmpty ? "" : ", \(reports.count) crash or hang reports attached")
+		let url = FileManager.default.temporaryDirectory.appendingPathComponent("OpenParsec-\(name.string(from: Date())).log")
+		guard (try? ConnectionLog.shared.export(header: header).write(to: url, atomically: true, encoding: .utf8)) != nil,
+			  var top = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap({ $0.windows }).first(where: { $0.isKeyWindow })?.rootViewController else { return }
+		while let presented = top.presentedViewController { top = presented }
+		let sheet = UIActivityViewController(activityItems: [url] + reports, applicationActivities: nil)
+		sheet.popoverPresentationController?.sourceView = top.view
+		sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+		sheet.popoverPresentationController?.permittedArrowDirections = []
+		top.present(sheet, animated: true)
 	}
 
 	func getVersionInfo() -> String {
