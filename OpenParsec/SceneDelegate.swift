@@ -84,6 +84,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 	}
 
 	func sceneDidEnterBackground(_ scene: UIScene) {
+		// focusing the 2nd screen window can send this one to the background; the stream must go on
+		if SecondScreenWindow.isInFront {
+			appNote("[background] iPad window hidden, 2nd screen window still in front, stream keeps running")
+			return
+		}
 		pendingUnpause?.cancel()
 		pendingUnpause = nil
 		var pipAttempted = false
@@ -172,6 +177,10 @@ enum SecondScreenWindow {
 		}
 	}
 
+	static var isInFront: Bool {
+		UIApplication.shared.connectedScenes.contains { $0.session.configuration.name == configuration && $0.activationState != .background && $0.activationState != .unattached }
+	}
+
 	static func close() {
 		guard let session = session else { return }
 		UIApplication.shared.requestSceneSessionDestruction(session, options: nil)
@@ -198,6 +207,13 @@ class SecondScreenWindowSceneDelegate: UIResponder, UIWindowSceneDelegate {
 		window.rootViewController = ExternalStreamViewController(inWindow: true)
 		window.makeKeyAndVisible()
 		self.window = window
+	}
+
+	// the iPad window went to the background first and left the stream running for this one
+	func sceneDidEnterBackground(_ scene: UIScene) {
+		guard let main = UIApplication.shared.connectedScenes.first(where: { $0.delegate is SceneDelegate }),
+			  main.activationState == .background, let delegate = main.delegate as? SceneDelegate else { return }
+		delegate.sceneDidEnterBackground(main)
 	}
 
 	func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
@@ -305,12 +321,17 @@ class ExternalStreamViewController: UIViewController {
 	private func askForSize() {
 		var size = view.bounds.size
 		if inWindow, let screen = view.window?.windowScene?.screen {
+			// on a monitor in extended mode the scene still names the iPad's screen, the traits have the monitor's scale
+			let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : screen.scale
 			metalView?.preferredFramesPerSecond = screen.maximumFramesPerSecond
-			metalView?.contentScaleFactor = screen.scale
-			let pixels = CGSize(width: (size.width * screen.scale).rounded(), height: (size.height * screen.scale).rounded())
-			if pixels.width <= 2560 {
-				size = pixels
+			metalView?.contentScaleFactor = scale
+			var pixels = CGSize(width: size.width * scale, height: size.height * scale)
+			// past 1440p the encode costs more than the ping can carry: shrink to 2560 wide, keeping the
+			// shape, rather than dropping to the point size, which a 1440p monitor then upscales
+			if pixels.width > 2560 {
+				pixels = CGSize(width: 2560, height: pixels.height * 2560 / pixels.width)
 			}
+			size = CGSize(width: (pixels.width / 2).rounded() * 2, height: (pixels.height / 2).rounded() * 2)
 		} else if let screen = view.window?.windowScene?.screen {
 			metalView?.preferredFramesPerSecond = screen.maximumFramesPerSecond
 			// draw in the monitor's own pixels, at the UI scale the frame is upscaled and the system shrinks it again
