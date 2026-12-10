@@ -13,9 +13,9 @@ vertex VOut vs(uint vid [[vertex_id]]) {
 	o.uv = p;
 	return o;
 }
-fragment float4 fs(VOut in [[stage_in]], texture2d<float> yt [[texture(0)]], texture2d<float> ct [[texture(1)]], sampler s [[sampler(0)]]) {
+fragment float4 fs(VOut in [[stage_in]], texture2d<float> yt [[texture(0)]], texture2d<float> ct [[texture(1)]], sampler s [[sampler(0)]], sampler cs [[sampler(1)]]) {
 	float y = (yt.sample(s, in.uv).r - 0.0625) * 1.164;
-	float2 c = ct.sample(s, in.uv).rg - 0.5;
+	float2 c = ct.sample(cs, in.uv).rg - 0.5;
 	return float4(y + 1.793 * c.y, y - 0.213 * c.x - 0.533 * c.y, y + 2.112 * c.x, 1.0);
 }
 """
@@ -36,6 +36,8 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 	private let queue: MTLCommandQueue
 	private let pipeline: MTLRenderPipelineState
 	private let sampler: MTLSamplerState
+	// for a frame drawn at a whole multiple of its size: each pixel copied, not blended with its neighbours
+	private let nearest: MTLSamplerState
 	private let inFlight = DispatchSemaphore(value: 3)
 	private var planes: [(y: MTLTexture, c: MTLTexture)?] = [nil, nil, nil]
 	private var current = -1
@@ -111,10 +113,14 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 		let sd = MTLSamplerDescriptor()
 		sd.minFilter = .linear
 		sd.magFilter = .linear
-		guard let sampler = device.makeSamplerState(descriptor: sd) else { return nil }
+		let nd = MTLSamplerDescriptor()
+		nd.minFilter = .nearest
+		nd.magFilter = .nearest
+		guard let sampler = device.makeSamplerState(descriptor: sd), let nearest = device.makeSamplerState(descriptor: nd) else { return nil }
 		self.queue = queue
 		self.pipeline = pipeline
 		self.sampler = sampler
+		self.nearest = nearest
 		self.stream = stream
 		self.updateImage = updateImage
 		super.init()
@@ -264,14 +270,20 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 		}
 		if current >= 0, let p = planes[current] {
 			let d = CGSize(width: drawable.texture.width, height: drawable.texture.height)
-			let s = min(d.width / frameSize.width, d.height / frameSize.height)
+			var s = min(d.width / frameSize.width, d.height / frameSize.height)
+			// a frame at (nearly) a whole fraction of the drawable, like 1080p drawn at 2x on a monitor the
+			// system then shrinks back, is copied pixel for pixel: blending here is what blurs text
+			let whole = s.rounded()
+			let exact = whole >= 1 && abs(s - whole) < 0.03
+			if exact { s = whole }
 			let w = frameSize.width * s
 			let h = frameSize.height * s
-			enc.setViewport(MTLViewport(originX: Double((d.width - w) / 2), originY: Double((d.height - h) / 2), width: Double(w), height: Double(h), znear: 0, zfar: 1))
+			enc.setViewport(MTLViewport(originX: Double(((d.width - w) / 2).rounded()), originY: Double(((d.height - h) / 2).rounded()), width: Double(w), height: Double(h), znear: 0, zfar: 1))
 			enc.setRenderPipelineState(pipeline)
 			enc.setFragmentTexture(p.y, index: 0)
 			enc.setFragmentTexture(p.c, index: 1)
-			enc.setFragmentSamplerState(sampler, index: 0)
+			enc.setFragmentSamplerState(exact ? nearest : sampler, index: 0)
+			enc.setFragmentSamplerState(sampler, index: 1)
 			enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 		}
 		enc.endEncoding()

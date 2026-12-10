@@ -325,13 +325,14 @@ class ExternalStreamViewController: UIViewController {
 			let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : screen.scale
 			metalView?.preferredFramesPerSecond = screen.maximumFramesPerSecond
 			metalView?.contentScaleFactor = scale
-			var pixels = CGSize(width: size.width * scale, height: size.height * scale)
-			// past 1440p the encode costs more than the ping can carry: shrink to 2560 wide, keeping the
-			// shape, rather than dropping to the point size, which a 1440p monitor then upscales
-			if pixels.width > 2560 {
-				pixels = CGSize(width: 2560, height: pixels.height * 2560 / pixels.width)
+			// a monitor's points are its own pixels (1920x1080 on a 1080p one, drawn at 2x and shrunk back by
+			// the system), so ask for the window's size in points; the renderer doubles it pixel for pixel
+			var points = size
+			// past 1440p the encode costs more than the ping can carry, keep the shape
+			if points.width > 2560 {
+				points = CGSize(width: 2560, height: points.height * 2560 / points.width)
 			}
-			size = CGSize(width: (pixels.width / 2).rounded() * 2, height: (pixels.height / 2).rounded() * 2)
+			size = CGSize(width: (points.width / 2).rounded() * 2, height: (points.height / 2).rounded() * 2)
 		} else if let screen = view.window?.windowScene?.screen {
 			metalView?.preferredFramesPerSecond = screen.maximumFramesPerSecond
 			// draw in the monitor's own pixels, at the UI scale the frame is upscaled and the system shrinks it again
