@@ -24,6 +24,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 		if role.rawValue.hasPrefix("UIWindowSceneSessionRoleExternalDisplay") {
 			return UISceneConfiguration(name: "External Display", sessionRole: role)
 		}
+		// the 2nd screen as a window of its own, for a monitor in extended mode, where the system
+		// gives no external display scene; also when the system brings that window back
+		let isSecondScreen = options.userActivities.contains { $0.activityType == SecondScreenWindow.activity }
+			|| connectingSceneSession.stateRestorationActivity?.activityType == SecondScreenWindow.activity
+			|| connectingSceneSession.configuration.name == SecondScreenWindow.configuration
+		if isSecondScreen {
+			let config = UISceneConfiguration(name: SecondScreenWindow.configuration, sessionRole: role)
+			config.delegateClass = SecondScreenWindowSceneDelegate.self
+			return config
+		}
 		return UISceneConfiguration(name: "Default Configuration", sessionRole: role)
 	}
 

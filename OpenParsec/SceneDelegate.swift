@@ -14,6 +14,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 		let contentView = ContentView()
 
 		if let windowScene = scene as? UIWindowScene {
+			// links and shortcuts go to this window, not to the 2nd screen's
+			windowScene.activationConditions.canActivateForTargetContentIdentifierPredicate = NSPredicate(value: true)
+			windowScene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(value: true)
 		    let window = UIWindow(windowScene: windowScene)
 		    window.rootViewController = UIHostingController(rootView: contentView)
 		    window.overrideUserInterfaceStyle = appScheme == .dark ? .dark : .light
@@ -135,7 +138,95 @@ class ExternalDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
 	}
 }
 
+// The 2nd screen in a window of its own. A monitor in extended mode is a second desktop and the
+// system makes no external display scene for it, so this window is opened and moved there.
+enum SecondScreenWindow {
+	static let activity = "com.aigch.OpenParsec.secondScreen"
+	static let configuration = "Second Screen Window"
+
+	static var session: UISceneSession? {
+		UIApplication.shared.openSessions.first { $0.configuration.name == configuration }
+	}
+
+	// what the system shows this app, for the probe log: the screens and the scenes on them
+	static func describe() -> String {
+		let screens = UIScreen.screens.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))\($0 == UIScreen.main ? " main" : "")" }
+		let scenes = UIApplication.shared.connectedScenes.map { scene -> String in
+			let screen = (scene as? UIWindowScene)?.screen
+			return "\(scene.session.role.rawValue.replacingOccurrences(of: "UIWindowSceneSessionRole", with: "")) \(scene.session.configuration.name ?? "-") \(screen == UIScreen.main ? "main" : "other") \(scene.activationState.rawValue)"
+		}
+		return "screens [\(screens.joined(separator: ", "))], scenes [\(scenes.joined(separator: ", "))], multiple windows \(UIApplication.shared.supportsMultipleScenes), bundle \(Bundle.main.bundleIdentifier ?? "-")"
+	}
+
+	// opens the window, or brings it forward if it is open
+	static func open() {
+		guard UIApplication.shared.supportsMultipleScenes else {
+			appNote("[external] this iPad can't open another window")
+			return
+		}
+		let request = NSUserActivity(activityType: activity)
+		request.targetContentIdentifier = activity
+		appNote("[external] opening the 2nd screen window, \(describe())")
+		UIApplication.shared.requestSceneSessionActivation(session, userActivity: request, options: nil) { error in
+			appNote("[external] 2nd screen window failed: \(error.localizedDescription)")
+		}
+	}
+
+	static func close() {
+		guard let session = session else { return }
+		UIApplication.shared.requestSceneSessionDestruction(session, options: nil)
+	}
+
+	// a monitor is attached but the system gave no external display scene for it: it is extended
+	static var monitorNeedsWindow: Bool {
+		guard UIScreen.screens.count > 1 || UIApplication.shared.connectedScenes.contains(where: { ($0 as? UIWindowScene)?.screen != UIScreen.main }) else { return false }
+		return !CParsec.stream1Drawn
+	}
+}
+
+class SecondScreenWindowSceneDelegate: UIResponder, UIWindowSceneDelegate {
+	var window: UIWindow?
+
+	func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+		guard let windowScene = scene as? UIWindowScene else { return }
+		windowScene.title = "2nd Screen"
+		let only = NSPredicate(format: "self == %@", SecondScreenWindow.activity)
+		windowScene.activationConditions.canActivateForTargetContentIdentifierPredicate = only
+		windowScene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = only
+		appNote("[external] 2nd screen window connected on a \(Int(windowScene.screen.bounds.width))x\(Int(windowScene.screen.bounds.height)) screen")
+		let window = UIWindow(windowScene: windowScene)
+		window.rootViewController = ExternalStreamViewController(inWindow: true)
+		window.makeKeyAndVisible()
+		self.window = window
+	}
+
+	func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
+		NSUserActivity(activityType: SecondScreenWindow.activity)
+	}
+
+	func sceneDidDisconnect(_ scene: UIScene) {
+		appNote("[external] 2nd screen window closed")
+		(window?.rootViewController as? ExternalStreamViewController)?.shutDown()
+		window = nil
+	}
+}
+
 class ExternalStreamViewController: UIViewController {
+	// a window the user moves and resizes, rather than a whole monitor
+	private let inWindow: Bool
+	private var askedSize = CGSize.zero
+	private var resizeWork: DispatchWorkItem?
+
+	init(inWindow: Bool = false) {
+		self.inWindow = inWindow
+		super.init(nibName: nil, bundle: nil)
+	}
+
+	required init?(coder: NSCoder) {
+		inWindow = false
+		super.init(coder: coder)
+	}
+
 	private var metalView: MTKView?
 	private var renderer: ParsecMetalRenderer?
 	private let waitingLabel = UILabel()
@@ -187,10 +278,31 @@ class ExternalStreamViewController: UIViewController {
 		watch()
 	}
 
+	override func viewDidLayoutSubviews() {
+		super.viewDidLayoutSubviews()
+		guard inWindow, view.window != nil else { return }
+		// ask the host for the window's new size once it stops changing
+		resizeWork?.cancel()
+		let work = DispatchWorkItem { [weak self] in self?.askForSize() }
+		resizeWork = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
+		askForSize()
+	}
+
+	private func askForSize() {
 		var size = view.bounds.size
-		if let screen = view.window?.windowScene?.screen {
+		if inWindow, let screen = view.window?.windowScene?.screen {
+			metalView?.preferredFramesPerSecond = screen.maximumFramesPerSecond
+			metalView?.contentScaleFactor = screen.scale
+			let pixels = CGSize(width: (size.width * screen.scale).rounded(), height: (size.height * screen.scale).rounded())
+			if pixels.width <= 2560 {
+				size = pixels
+			}
+		} else if let screen = view.window?.windowScene?.screen {
 			metalView?.preferredFramesPerSecond = screen.maximumFramesPerSecond
 			// draw in the monitor's own pixels, at the UI scale the frame is upscaled and the system shrinks it again
 			metalView?.contentScaleFactor = screen.nativeScale
@@ -200,6 +312,8 @@ class ExternalStreamViewController: UIViewController {
 				size = native
 			}
 		}
+		guard size.width > 0, size.height > 0, size != askedSize else { return }
+		askedSize = size
 		// ask the host for the monitor's size on video[1]
 		DataManager.model.stream1ResolutionX = Int(size.width)
 		DataManager.model.stream1ResolutionY = Int(size.height)

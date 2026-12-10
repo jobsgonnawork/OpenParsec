@@ -630,6 +630,11 @@ struct ParsecView: View {
 								Button(action: {
 									DataManager.model.stream1Off = false
 									CParsec.startStream1(output: config.id)
+									appNote("[external] picked \(config.name) for stream 1, \(SecondScreenWindow.describe())")
+									// a monitor in extended mode shows the 2nd screen only in a window of its own
+									if !settingsStore.stream1Elsewhere && SecondScreenWindow.monitorNeedsWindow {
+										SecondScreenWindow.open()
+									}
 								}) {
 									if dataModel.stream1Output == config.id {
 										Label("\(config.name) \(config.adapterName)", systemImage: "checkmark")
@@ -639,6 +644,11 @@ struct ParsecView: View {
 								}
 							}
 							Divider()
+							Button(action: {
+								SecondScreenWindow.open()
+							}) {
+								Label("Show in a Window", systemImage: "macwindow.badge.plus")
+							}
 							Button(action: {
 								SettingsHandler.stream1Elsewhere.toggle()
 							}) {
